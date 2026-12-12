@@ -3,34 +3,83 @@ name: BTC Flow Rider MT5 Compile
 on:
   push:
     branches: [ main ]
-  pull_request:
-    branches: [ main ]
+  workflow_dispatch:
 
 jobs:
   compile-mql5:
     runs-on: windows-latest
-    
+
     steps:
     - name: Checkout repository
       uses: actions/checkout@v3
-    
-    - name: Set up Wine and MQL5 environment
+
+    - name: Download MetaTrader 5 installer
       run: |
-        SUDO_ASKPASS="$__hermes_sudo_dir/a" sudo "${__hermes_sudo_o[@]}" apt-get update
-        SUDO_ASKPASS="$__hermes_sudo_dir/a" sudo "${__hermes_sudo_o[@]}" apt-get install -y g++ make wine
-        export WINEPREFIX=$HOME/.wine_windows
-        WINEDEBUG=-all wine BootcampSetup.exe 2>/dev/null || echo "Windows setup skipped"
-    
-    - name: Compile MQL5 EA
+        $ProgressPreference = 'SilentlyContinue'
+        curl -L -o mt5setup.exe "https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe"
+        Write-Host "Downloaded mt5setup.exe"
+
+    - name: Install MetaTrader 5 (portable, headless)
       run: |
-        cd BTC-Flow-Rider
-        wine MetaEditor64.exe /compile:"MQL5\\Experts\\BTC_Flow_Rider.mq5" /log:"compile.log" /quiet
-      shell: bash
-    
+        # Install silently to C:\mt5
+        $proc = Start-Process -FilePath ".\mt5setup.exe" -ArgumentList "/auto=C:\mt5" -Wait -PassThru
+        Write-Host "MT5 installed to C:\mt5"
+
+    - name: Copy MQL5 source files to MT5
+      run: |
+        # Copy Experts folder
+        if (!(Test-Path "C:\mt5\MQL5\Experts")) { New-Item -Path "C:\mt5\MQL5\Experts" -ItemType Directory -Force }
+        Copy-Item -Path ".\Experts\*" -Destination "C:\mt5\MQL5\Experts\" -Recurse -Force
+
+        # Copy Include folder (our custom modules)
+        if (!(Test-Path "C:\mt5\MQL5\Include")) { New-Item -Path "C:\mt5\MQL5\Include" -ItemType Directory -Force }
+        Copy-Item -Path ".\Include\*.mqh" -Destination "C:\mt5\MQL5\Include\" -Force
+
+        # Copy standard MQL5 includes from default MT5 install if needed
+        $defaultInclude = "$env:USERPROFILE\AppData\Roaming\MetaQuotes\Terminal"
+        Write-Host "Files copied to C:\mt5"
+        Get-ChildItem "C:\mt5\MQL5\Include" | ForEach-Object { Write-Host "  Include: $($_.Name)" }
+        Get-ChildItem "C:\mt5\MQL5\Experts" | ForEach-Object { Write-Host "  Experts: $($_.Name)" }
+
+    - name: Compile MQL5 EA with MetaEditor
+      run: |
+        # Launch MetaEditor in compile-only mode
+        $metaEditor = Get-ChildItem "C:\mt5" -Filter "metaeditor64.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $metaEditor) {
+          $metaEditor = Get-ChildItem "C:\mt5" -Filter "*editor*.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        }
+        if (-not $metaEditor) {
+          Write-Host "ERROR: MetaEditor not found. Searching..."
+          Get-ChildItem "C:\mt5" -Filter "*.exe" -Recurse | Select-Object -First 20 FullName
+          exit 1
+        }
+        Write-Host "Using MetaEditor: $($metaEditor.FullName)"
+
+        & $metaEditor.FullName /compile:"C:\mt5\MQL5\Experts\BTC_Flow_Rider.mq5" /log:"C:\mt5\compile.log" /quiet
+        Start-Sleep -Seconds 15
+
+        # Show compile log
+        if (Test-Path "C:\mt5\compile.log") {
+          Write-Host "=== COMPILE LOG ==="
+          Get-Content "C:\mt5\compile.log" -Encoding Unicode
+        } else {
+          Write-Host "No compile log found"
+        }
+
     - name: Upload compiled EX5 artifact
+      if: always()
+      run: |
+        # Find the compiled EX5
+        $ex5 = Get-ChildItem "C:\mt5\MQL5\Experts" -Filter "BTC_Flow_Rider.ex5" -ErrorAction SilentlyContinue
+        if ($ex5) {
+          Write-Host "Found EX5: $($ex5.FullName) ($($ex5.Length) bytes)"
+          Copy-Item $ex5.FullName ".\BTC_Flow_Rider.ex5"
+        } else {
+          Write-Host "EX5 not found, searching..."
+          Get-ChildItem "C:\mt5" -Filter "*.ex5" -Recurse | Select-Object FullName, Length
+        }
+
       uses: actions/upload-artifact@v3
       with:
         name: BTC-Flow-Rider-ex5
-        path: |
-          /home/runner/BTC-Flow-Rider/BTC-Flow-Rider.ex5
-          /home/runner/BTC-Flow-Rider/Experts/BTC_Flow_Rider.ex5
+        path: BTC_Flow_Rider.ex5

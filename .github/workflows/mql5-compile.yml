@@ -1,0 +1,36 @@
+name: BTC Flow Rider MT5 Compile
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  compile-mql5:
+    runs-on: windows-latest
+    
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v3
+    
+    - name: Set up Wine and MQL5 environment
+      run: |
+        SUDO_ASKPASS="$__hermes_sudo_dir/a" sudo "${__hermes_sudo_o[@]}" apt-get update
+        SUDO_ASKPASS="$__hermes_sudo_dir/a" sudo "${__hermes_sudo_o[@]}" apt-get install -y g++ make wine
+        export WINEPREFIX=$HOME/.wine_windows
+        WINEDEBUG=-all wine BootcampSetup.exe 2>/dev/null || echo "Windows setup skipped"
+    
+    - name: Compile MQL5 EA
+      run: |
+        cd BTC-Flow-Rider
+        wine MetaEditor64.exe /compile:"MQL5\\Experts\\BTC_Flow_Rider.mq5" /log:"compile.log" /quiet
+      shell: bash
+    
+    - name: Upload compiled EX5 artifact
+      uses: actions/upload-artifact@v3
+      with:
+        name: BTC-Flow-Rider-ex5
+        path: |
+          /home/runner/BTC-Flow-Rider/BTC-Flow-Rider.ex5
+          /home/runner/BTC-Flow-Rider/Experts/BTC_Flow_Rider.ex5

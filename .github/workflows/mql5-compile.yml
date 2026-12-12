@@ -14,72 +14,147 @@ jobs:
       uses: actions/checkout@v3
 
     - name: Download MetaTrader 5 installer
+      shell: powershell
       run: |
         $ProgressPreference = 'SilentlyContinue'
-        curl -L -o mt5setup.exe "https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe"
+        Invoke-WebRequest -Uri "https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe" -OutFile "$env:WORKSPACE\mt5setup.exe"
         Write-Host "Downloaded mt5setup.exe"
+        Get-Item "$env:WORKSPACE\mt5setup.exe" | ForEach-Object { Write-Host "Size: $($_.Length) bytes" }
 
-    - name: Install MetaTrader 5 (portable, headless)
+    - name: Install MetaTrader 5
+      shell: powershell
       run: |
-        # Install silently to C:\mt5
-        $proc = Start-Process -FilePath ".\mt5setup.exe" -ArgumentList "/auto=C:\mt5" -Wait -PassThru
-        Write-Host "MT5 installed to C:\mt5"
+        # Install MT5 silently to C:\mt5
+        # MT5 installer uses /auto for silent, /portable for portable mode
+        $args = "/auto"
+        Start-Process -FilePath "$env:WORKSPACE\mt5setup.exe" -ArgumentList $args -Wait -NoNewWindow
+        Start-Sleep -Seconds 10
+        Write-Host "MT5 installation complete"
 
-    - name: Copy MQL5 source files to MT5
+    - name: Find MT5 installation and MetaEditor
+      shell: powershell
       run: |
-        # Copy Experts folder
-        if (!(Test-Path "C:\mt5\MQL5\Experts")) { New-Item -Path "C:\mt5\MQL5\Experts" -ItemType Directory -Force }
-        Copy-Item -Path ".\Experts\*" -Destination "C:\mt5\MQL5\Experts\" -Recurse -Force
-
-        # Copy Include folder (our custom modules)
-        if (!(Test-Path "C:\mt5\MQL5\Include")) { New-Item -Path "C:\mt5\MQL5\Include" -ItemType Directory -Force }
-        Copy-Item -Path ".\Include\*.mqh" -Destination "C:\mt5\MQL5\Include\" -Force
-
-        # Copy standard MQL5 includes from default MT5 install if needed
-        $defaultInclude = "$env:USERPROFILE\AppData\Roaming\MetaQuotes\Terminal"
-        Write-Host "Files copied to C:\mt5"
-        Get-ChildItem "C:\mt5\MQL5\Include" | ForEach-Object { Write-Host "  Include: $($_.Name)" }
-        Get-ChildItem "C:\mt5\MQL5\Experts" | ForEach-Object { Write-Host "  Experts: $($_.Name)" }
-
-    - name: Compile MQL5 EA with MetaEditor
-      run: |
-        # Launch MetaEditor in compile-only mode
-        $metaEditor = Get-ChildItem "C:\mt5" -Filter "metaeditor64.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $metaEditor) {
-          $metaEditor = Get-ChildItem "C:\mt5" -Filter "*editor*.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        # MT5 installs to AppData\Roaming\MetaQuotes\Terminal\<hash>\ for default install
+        # or to C:\Program Files\MetaTrader 5\ for system install
+        Write-Host "Searching for MetaEditor64.exe..."
+        
+        $searchPaths = @(
+          "C:\Program Files\MetaTrader 5",
+          "C:\Program Files (x86)\MetaTrader 5",
+          "$env:LOCALAPPDATA\MetaQuotes",
+          "$env:APPDATA\MetaQuotes"
+        )
+        
+        $metaEditor = $null
+        foreach ($path in $searchPaths) {
+          if (Test-Path $path) {
+            Write-Host "Found path: $path"
+            $found = Get-ChildItem -Path $path -Filter "metaeditor64.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) {
+              $metaEditor = $found.FullName
+              Write-Host "Found MetaEditor: $metaEditor"
+              break
+            }
+            $found = Get-ChildItem -Path $path -Filter "MetaEditor64.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) {
+              $metaEditor = $found.FullName
+              Write-Host "Found MetaEditor: $metaEditor"
+              break
+            }
+          }
         }
+        
+        # Also search the whole C drive as last resort
         if (-not $metaEditor) {
-          Write-Host "ERROR: MetaEditor not found. Searching..."
-          Get-ChildItem "C:\mt5" -Filter "*.exe" -Recurse | Select-Object -First 20 FullName
+          Write-Host "Searching entire C drive for MetaEditor64.exe..."
+          $metaEditor = Get-ChildItem -Path "C:\" -Filter "metaeditor64.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($metaEditor) {
+            Write-Host "Found MetaEditor: $($metaEditor.FullName)"
+          }
+        }
+        
+        if (-not $metaEditor) {
+          Write-Host "ERROR: MetaEditor64.exe not found anywhere!"
+          Get-ChildItem "C:\Program Files" -Directory -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $($_.Name)" }
           exit 1
         }
-        Write-Host "Using MetaEditor: $($metaEditor.FullName)"
+        
+        # Save the MetaEditor path to a file for later steps
+        $metaEditor | Out-File -FilePath "$env:RUNNER_TEMP\metaeditor_path.txt" -Encoding utf8
+        $mt5Dir = Split-Path $metaEditor
+        Write-Host "MT5 dir: $mt5Dir"
+        $mt5Dir | Out-File -FilePath "$env:RUNNER_TEMP\mt5_dir.txt" -Encoding utf8
 
-        & $metaEditor.FullName /compile:"C:\mt5\MQL5\Experts\BTC_Flow_Rider.mq5" /log:"C:\mt5\compile.log" /quiet
-        Start-Sleep -Seconds 15
-
-        # Show compile log
-        if (Test-Path "C:\mt5\compile.log") {
-          Write-Host "=== COMPILE LOG ==="
-          Get-Content "C:\mt5\compile.log" -Encoding Unicode
-        } else {
-          Write-Host "No compile log found"
-        }
-
-    - name: Upload compiled EX5 artifact
-      if: always()
+    - name: Copy MQL5 source files
+      shell: powershell
       run: |
-        # Find the compiled EX5
-        $ex5 = Get-ChildItem "C:\mt5\MQL5\Experts" -Filter "BTC_Flow_Rider.ex5" -ErrorAction SilentlyContinue
-        if ($ex5) {
-          Write-Host "Found EX5: $($ex5.FullName) ($($ex5.Length) bytes)"
-          Copy-Item $ex5.FullName ".\BTC_Flow_Rider.ex5"
+        $metaEditor = Get-Content "$env:RUNNER_TEMP\metaeditor_path.txt"
+        $mt5Dir = Get-Content "$env:RUNNER_TEMP\mt5_dir.txt"
+        
+        $expertsDir = Join-Path $mt5Dir "MQL5\Experts"
+        $includeDir = Join-Path $mt5Dir "MQL5\Include"
+        
+        Write-Host "Experts dir: $expertsDir"
+        Write-Host "Include dir: $includeDir"
+        
+        if (!(Test-Path $expertsDir)) { New-Item -Path $expertsDir -ItemType Directory -Force }
+        if (!(Test-Path $includeDir)) { New-Item -Path $includeDir -ItemType Directory -Force }
+        
+        # Copy our custom files
+        Copy-Item -Path ".\Experts\*.mq5" -Destination $expertsDir -Force
+        Copy-Item -Path ".\Include\*.mqh" -Destination $includeDir -Force
+        
+        # List what we copied
+        Get-ChildItem $expertsDir | ForEach-Object { Write-Host "  Expert: $($_.Name)" }
+        Get-ChildItem $includeDir -Filter "*.mqh" | Where-Object { $_.Name -like "*Engine*" -or $_.Name -like "*Manager*" -or $_.Name -like "*Dashboard*" -or $_.Name -like "*Logger*" -or $_.Name -like "*Trailing*" } | ForEach-Object { Write-Host "  Include: $($_.Name)" }
+
+    - name: Compile MQL5 EA
+      shell: powershell
+      run: |
+        $metaEditor = Get-Content "$env:RUNNER_TEMP\metaeditor_path.txt"
+        $mt5Dir = Get-Content "$env:RUNNER_TEMP\mt5_dir.txt"
+        $expertFile = Join-Path $mt5Dir "MQL5\Experts\BTC_Flow_Rider.mq5"
+        $logFile = Join-Path $mt5Dir "compile.log"
+        
+        Write-Host "Compiling: $expertFile"
+        Write-Host "Using MetaEditor: $metaEditor"
+        
+        & $metaEditor /compile:"$expertFile" /log:"$logFile" /quiet
+        Start-Sleep -Seconds 10
+        
+        if (Test-Path $logFile) {
+          Write-Host "=== COMPILE LOG ==="
+          Get-Content $logFile -Encoding Unicode
         } else {
-          Write-Host "EX5 not found, searching..."
-          Get-ChildItem "C:\mt5" -Filter "*.ex5" -Recurse | Select-Object FullName, Length
+          Write-Host "Compile log not found at $logFile"
+          # Try alternative log locations
+          $altLog = Get-ChildItem -Path $mt5Dir -Filter "compile.log" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($altLog) {
+            Write-Host "Found alt log: $($altLog.FullName)"
+            Get-Content $altLog.FullName
+          }
         }
 
+    - name: Upload compiled EX5
+      if: always()
+      shell: powershell
+      run: |
+        $metaEditor = Get-Content "$env:RUNNER_TEMP\metaeditor_path.txt" -ErrorAction SilentlyContinue
+        $mt5Dir = Get-Content "$env:RUNNER_TEMP\mt5_dir.txt" -ErrorAction SilentlyContinue
+        
+        if ($mt5Dir -and (Test-Path $mt5Dir)) {
+          $ex5 = Get-ChildItem -Path $mt5Dir -Filter "BTC_Flow_Rider.ex5" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($ex5) {
+            Write-Host "Found EX5: $($ex5.FullName) ($($ex5.Length) bytes)"
+            Copy-Item $ex5.FullName "$env:WORKSPACE\BTC_Flow_Rider.ex5"
+          } else {
+            Write-Host "EX5 not found. Searching..."
+            Get-ChildItem -Path $mt5Dir -Filter "*.ex5" -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $($_.FullName) ($($_.Length) bytes)" }
+          }
+        }
+
+    - name: Upload artifact
       uses: actions/upload-artifact@v3
       with:
         name: BTC-Flow-Rider-ex5
-        path: BTC_Flow_Rider.ex5
+        path: ${{ github.workspace }}/BTC_Flow_Rider.ex5

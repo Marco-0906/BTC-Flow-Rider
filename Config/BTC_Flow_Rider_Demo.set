@@ -1,0 +1,27 @@
+; saved automatically by Hermes - tester profile for BTC Flow Rider
+InpSymbol=BTCUSDm
+InpMagic=918273
+InpEnabled=true
+InpSlippagePts=50
+InpMaxRiskUSD=30
+InpHWMBaseLot=1
+InpHWMBase=500
+InpHWMStepUSD=100
+InpHWMStepLot=0.1
+InpLotCap=5
+InpDailyLossUSD=90
+InpMaxDDPct=25
+InpMaxConsecLoss=3
+InpMomentumWin=12
+InpSwingLen=2
+InpRangeBars=60
+InpSweepBars=48
+InpMinQuality=60
+InpRRTarget=1.8
+InpContMom=35
+InpRejMom=20
+InpBrkMom=40
+InpPullMom=20
+InpTrailActATR=0.8
+InpTrailStrong=1.5
+InpTrailWeak=2.2

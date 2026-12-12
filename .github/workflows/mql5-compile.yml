@@ -154,7 +154,7 @@ jobs:
         }
 
     - name: Upload artifact
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v4
       with:
         name: BTC-Flow-Rider-ex5
         path: ${{ github.workspace }}/BTC_Flow_Rider.ex5
